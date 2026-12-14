@@ -434,7 +434,7 @@
       <div class="ganador" id="ganador"></div>
 
       <div class="acciones-escenario">
-        <button type="button" class="boton-grande" id="sortear">Sortear</button>
+        <button type="button" class="boton-grande" id="sortear" disabled>Sortear</button>
         <button type="button" class="boton-grande oculto" id="nuevo">Nuevo sorteo</button>
         <button type="button" class="borde oculto" id="anular">Anular ganador</button>
       </div>
@@ -473,6 +473,7 @@
     const estado = {
       participantes: [],
       premios: [],
+      asignaciones: new Map(),
       ganadores: [],
       rangos: [],
       modo: 'nuevo',     // 'nuevo' = configurando | 'ver' = sorteo ya creado
@@ -588,16 +589,25 @@
     // ---------------------------------------------------------------
     // Datos
     // ---------------------------------------------------------------
+    async function traerAsignaciones() {
+      const { data, error } = await db.rpc('listar_premios_asignados');
+      if (error) throw error;
+      if (!Array.isArray(data)) throw new Error('El servidor no devolvió la lista de premios asignados.');
+      return new Map(data.map((fila) => [String(fila.premio_id), fila]));
+    }
+
     async function cargarDatos(silencioso) {
       try {
-        const [participantes, premios, ganadores, rangos] = await Promise.all([
+        const [participantes, premios, ganadores, rangos, asignaciones] = await Promise.all([
           traerTodo('v_participantes', 'numero'),
           traerTodo('premios', 'orden'),
           traerTodo('ganadores', 'id'),
-          traerTodo('rangos_antiguedad', 'id')
+          traerTodo('rangos_antiguedad', 'id'),
+          traerAsignaciones()
         ]);
         estado.participantes = participantes;
         estado.premios = premios.sort((a, b) => (a.orden - b.orden) || (a.id - b.id));
+        estado.asignaciones = asignaciones;
         estado.ganadores = ganadores;
         estado.rangos = rangos;
         if (estado.filtro.rangos === null) estado.filtro.rangos = rangos.map((r) => r.id);
@@ -622,6 +632,8 @@
 
     function premioActual() { return estado.premios.find((p) => p.id === estado.actual) || null; }
 
+    function asignacionDe(premioId) { return estado.asignaciones.get(String(premioId)); }
+
     function siguienteOrden() {
       return estado.premios.reduce((m, p) => Math.max(m, p.orden || 0), 0) + 1;
     }
@@ -629,7 +641,8 @@
     function ganadorDe(premioId) {
       const g = estado.ganadores.find((x) => x.premio_id === premioId);
       if (!g) return null;
-      return estado.participantes.find((p) => p.numero === g.numero) || { numero: g.numero, nombres: '', apellidos: '' };
+      const participante = estado.participantes.find((p) => p.numero === g.numero);
+      return { ...participante, numero: g.numero, metodo: g.metodo };
     }
 
     // Filtro del sorteo nuevo -> formato de la base de datos (null = todos)
@@ -643,8 +656,11 @@
 
     // Asistentes que cumplen un filtro { tipo, rangos } y aún no han ganado
     function candidatos(filtro) {
+      const reservados = new Set([...estado.asignaciones.values()]
+        .filter((asignacion) => asignacion.numero_reservado != null)
+        .map((asignacion) => String(asignacion.numero_reservado)));
       return estado.participantes.filter((p) =>
-        p.asistio && !p.ya_gano
+        p.asistio && !p.ya_gano && !reservados.has(String(p.numero))
         && (!filtro.tipo || p.tipo_personal === filtro.tipo)
         && (!filtro.rangos || !filtro.rangos.length || filtro.rangos.includes(p.rango_id))
       );
@@ -689,15 +705,24 @@
       const recientes = [...estado.premios].reverse();
       $('lista-sorteos').innerHTML = recientes.map((pr) => {
         const g = ganadorDe(pr.id);
-        const info = g
-          ? `<span class="info listo">N.º ${g.numero} · ${esc(g.nombres)} ${esc(g.apellidos)}</span>`
-          : `<span class="info">Pendiente · ${candidatos(filtroDePremio(pr)).length} en juego</span>`;
+        const asignacion = asignacionDe(pr.id);
+        const asignado = asignacion || g?.metodo === 'asignado';
+        const para = asignado ? 'Premio asignado' : textoPara(filtroDePremio(pr));
+        let info;
+        if (g) {
+          info = `<span class="info listo">N.º ${g.numero} · ${esc(g.nombres)} ${esc(g.apellidos)}</span>`;
+        } else if (asignacion) {
+          const pendiente = asignacion.listo ? 'Pendiente de revelar' : 'Pendiente de registro o asistencia';
+          info = `<span class="info">${pendiente}</span>`;
+        } else {
+          info = `<span class="info">Pendiente · ${candidatos(filtroDePremio(pr)).length} en juego</span>`;
+        }
         const activo = estado.modo === 'ver' && pr.id === estado.actual;
         return `<li>
           <button type="button" data-premio="${pr.id}" class="${activo ? 'activo' : ''}" ${estado.girando ? 'disabled' : ''}>
             <span class="orden">${pr.orden}</span>
             <span class="nombre-sorteo">${esc(pr.nombre)}</span>
-            <span class="para">${esc(textoPara(filtroDePremio(pr)))}</span>
+            <span class="para">${esc(para)}</span>
             ${info}
           </button>
         </li>`;
@@ -709,6 +734,7 @@
       escenario.classList.remove('girando', 'revelado');
       escenario.classList.toggle('modo-nuevo', estado.modo === 'nuevo');
       mostrar('anular-caja', false);
+      $('sortear').textContent = 'Sortear';
 
       if (estado.modo === 'nuevo') {
         const n = candidatos(filtroParaBD()).length;
@@ -733,19 +759,34 @@
       if (!pr) { estado.modo = 'nuevo'; pintarEscenario(); return; }
 
       const g = ganadorDe(pr.id);
+      const asignacion = asignacionDe(pr.id);
+      const asignado = asignacion || g?.metodo === 'asignado';
       mostrar('config', false);
-      mostrar('premio-para', true);
-      $('posicion').textContent = g ? 'Resultado' : 'Sorteo pendiente';
+      mostrar('premio-para', !asignado);
+      $('posicion').textContent = asignado ? 'Premio asignado' : (g ? 'Resultado' : 'Sorteo pendiente');
       $('premio-nombre').textContent = pr.nombre;
-      $('premio-para').textContent = textoPara(filtroDePremio(pr));
+      if (!asignado) $('premio-para').textContent = textoPara(filtroDePremio(pr));
 
       if (g) {
         $('numero').textContent = g.numero;
         pintarGanador(g);
         mostrar('sortear', false);
         mostrar('nuevo', true);
-        mostrar('anular', true);
+        mostrar('anular', !asignado);
         $('atajo').textContent = 'Barra espaciadora: nuevo sorteo';
+      } else if (asignacion) {
+        $('numero').textContent = '—';
+        $('ganador').innerHTML = asignacion.listo
+          ? '<div class="estado-juego">Listo para revelar.</div>'
+          : '<div class="estado-juego">Para revelar el premio se requiere completar el registro y confirmar la asistencia.</div>';
+        $('sortear').textContent = 'Revelar premio asignado';
+        $('sortear').disabled = !asignacion.listo;
+        mostrar('sortear', true);
+        mostrar('nuevo', true);
+        mostrar('anular', false);
+        $('atajo').textContent = asignacion.listo
+          ? 'Barra espaciadora para revelar el premio'
+          : 'Barra espaciadora: nuevo sorteo';
       } else {
         const n = candidatos(filtroDePremio(pr)).length;
         $('numero').textContent = '?';
@@ -866,13 +907,63 @@
       };
     }
 
+    async function accionarPremio() {
+      const boton = $('sortear');
+      if (!estado.sesion || estado.girando || boton.disabled || estado.filtro.rangos === null) return;
+      const modo = estado.modo;
+      const pr = modo === 'ver' ? premioActual() : null;
+      if (modo === 'ver' && !pr) return;
+      const eraAsignado = !!asignacionDe(pr?.id);
+
+      // Un premio pudo cambiar en otra sesión desde que se dibujó el botón.
+      estado.girando = true;
+      boton.disabled = true;
+      pintarLista();
+      try {
+        estado.asignaciones = await traerAsignaciones();
+      } catch (err) {
+        aviso('No se pudo comprobar el tipo de premio: ' + err.message, true);
+        return;
+      } finally {
+        estado.girando = false;
+        pintar();
+      }
+      if (!estado.sesion || estado.modo !== modo || (pr && estado.actual !== pr.id)) return;
+
+      const asignacion = asignacionDe(pr?.id);
+      if (!!asignacion !== eraAsignado) {
+        aviso('Cambió el tipo de premio. Revisa el botón antes de continuar.');
+        return;
+      }
+      if (asignacion) await revelarPremioAsignado(pr);
+      else await sortear();
+    }
+
+    async function revelarPremioAsignado(pr) {
+      if (!asignacionDe(pr.id)?.listo || ganadorDe(pr.id)) return;
+      estado.girando = true;
+      $('sortear').disabled = true;
+      $('ganador').innerHTML = '<div class="estado-juego">Revelando el premio asignado…</div>';
+      pintarLista();
+      try {
+        const { data, error } = await db.rpc('revelar_premio_asignado', { p_premio_id: pr.id });
+        if (error) throw error;
+        mostrarResultado(pr.id, data, 'asignado');
+      } catch (err) {
+        estado.girando = false;
+        aviso(err.message, true);
+        await cargarDatos(true);
+        pintar();
+      }
+    }
+
     async function sortear() {
       if (estado.girando) return;
 
       // ¿Sorteo nuevo o un sorteo pendiente (anulado)?
       const esNuevo = estado.modo === 'nuevo';
       const pr = esNuevo ? null : premioActual();
-      if (!esNuevo && (!pr || ganadorDe(pr.id))) return;
+      if (!esNuevo && (!pr || asignacionDe(pr.id) || ganadorDe(pr.id))) return;
 
       const filtro = esNuevo ? filtroParaBD() : filtroDePremio(pr);
       const grupo = candidatos(filtro);
@@ -918,7 +1009,11 @@
           rangos: filtro.rangos
         });
       }
-      estado.ganadores.push({ premio_id: premioId, numero: data.numero });
+      mostrarResultado(premioId, data, 'azar');
+    }
+
+    function mostrarResultado(premioId, data, metodo) {
+      estado.ganadores.push({ premio_id: premioId, numero: data.numero, metodo });
       const p = estado.participantes.find((x) => x.numero === data.numero);
       if (p) p.ya_gano = true;
       else estado.participantes.push({ ...data, asistio: true, ya_gano: true });
@@ -934,7 +1029,7 @@
       cargarDatos(true);
     }
 
-    $('sortear').addEventListener('click', sortear);
+    $('sortear').addEventListener('click', accionarPremio);
 
     // ---------------------------------------------------------------
     // Anular ganador
@@ -966,13 +1061,13 @@
     }
 
     // ---------------------------------------------------------------
-    // Teclado: Espacio = sortear (o pasar a un sorteo nuevo tras un ganador)
+    // Teclado: Espacio activa el botón principal visible.
     // ---------------------------------------------------------------
     document.addEventListener('keydown', (e) => {
       if (!estado.sesion || estado.girando || e.code !== 'Space') return;
       if (e.target.closest('input, textarea, select, button')) return;
       e.preventDefault();
-      if (!$('sortear').classList.contains('oculto') && !$('sortear').disabled) sortear();
+      if (!$('sortear').classList.contains('oculto') && !$('sortear').disabled) accionarPremio();
       else if (!$('nuevo').classList.contains('oculto')) irANuevo();
     });
 

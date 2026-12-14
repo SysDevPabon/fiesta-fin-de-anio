@@ -452,14 +452,14 @@
           <button type="button" class="secundario" id="exportar-ganadores">Exportar acta a Excel</button>
         </div>
         <p class="ayuda">
-          Los sorteos se crean en vivo desde la pantalla del sorteo. Si se anula un ganador, el sorteo queda
-          pendiente y se vuelve a sortear desde esa misma pantalla.
+          Si se anula un ganador, el premio vuelve a quedar pendiente en la pantalla del sorteo.
         </p>
         <div class="tabla-scroll">
           <table>
             <thead>
               <tr>
-                <th>Sorteo</th>
+                <th>Premio</th>
+                <th>Modalidad</th>
                 <th>Filtros</th>
                 <th class="num">N.º</th>
                 <th>Identificación</th>
@@ -518,6 +518,7 @@
       participantes: [],
       premios: [],
       ganadores: [],
+      premiosAsignados: null,
       rangos: [],
       usuarios: [],
       evento: null,
@@ -683,14 +684,15 @@
       const boton = $('actualizar');
       boton.disabled = true;
       try {
-        const [participantes, premios, ganadores, rangos, eventoRes, nominaRes, usuariosRes] = await Promise.all([
+        const [participantes, premios, ganadores, rangos, eventoRes, nominaRes, usuariosRes, asignadosRes] = await Promise.all([
           traerTodo('v_participantes', 'numero'),
           traerTodo('premios', 'orden'),
           traerTodo('ganadores', 'id'),
           traerTodo('rangos_antiguedad', 'id'),
           db.from('evento').select('*').eq('id', 1).single(),
           db.from('nomina').select('identificacion', { count: 'exact', head: true }),
-          db.rpc('listar_usuarios')
+          db.rpc('listar_usuarios'),
+          db.rpc('listar_premios_asignados')
         ]);
         if (eventoRes.error) throw eventoRes.error;
         if (nominaRes.error) throw nominaRes.error;
@@ -699,6 +701,9 @@
         estado.participantes = participantes;
         estado.premios = premios.sort((a, b) => (a.orden - b.orden) || (a.id - b.id));
         estado.ganadores = ganadores;
+        estado.premiosAsignados = asignadosRes.error
+          ? null
+          : new Set((asignadosRes.data || []).map(({ premio_id }) => premio_id));
         estado.rangos = rangos;
         estado.evento = eventoRes.data;
         estado.totalNomina = nominaRes.count || 0;
@@ -959,11 +964,17 @@
       return tipo + ' · ' + rangos;
     }
 
+    function modalidadDePremio(premioId, ganador) {
+      if (ganador) return ganador.metodo === 'asignado' ? 'Premio asignado' : 'Sorteo al azar';
+      if (!estado.premiosAsignados) return 'Modalidad sin verificar';
+      return estado.premiosAsignados.has(premioId) ? 'Premio asignado' : 'Sorteo al azar';
+    }
+
     function filasGanadores() {
       return estado.premios.map((pr) => {
         const g = estado.ganadores.find((x) => x.premio_id === pr.id) || null;
         const p = g ? estado.participantes.find((x) => x.numero === g.numero) || null : null;
-        return { pr, g, p };
+        return { pr, g, p, modalidad: modalidadDePremio(pr.id, g) };
       });
     }
 
@@ -972,18 +983,19 @@
       const con = filas.filter((f) => f.g).length;
       const pendientes = filas.length - con;
       $('conteo-ganadores').textContent = filas.length
-        ? `${con} ${con === 1 ? 'ganador' : 'ganadores'}${pendientes ? ' · ' + pendientes + ' sorteo(s) pendiente(s)' : ''}`
+        ? `${con} ${con === 1 ? 'ganador' : 'ganadores'}${pendientes ? ' · ' + pendientes + ' premio(s) pendiente(s)' : ''}`
         : '';
 
       if (!filas.length) {
         $('tabla-ganadores').innerHTML =
-          '<tr><td colspan="7" class="vacio">Aún no se ha realizado ningún sorteo.</td></tr>';
+          '<tr><td colspan="8" class="vacio">Aún no hay premios en el historial.</td></tr>';
         return;
       }
 
-      $('tabla-ganadores').innerHTML = filas.map(({ pr, g, p }) => `<tr>
+      $('tabla-ganadores').innerHTML = filas.map(({ pr, g, p, modalidad }) => `<tr>
         <td class="nowrap"><strong>${esc(pr.nombre)}</strong></td>
-        <td>${esc(textoFiltros(pr))}</td>
+        <td>${esc(modalidad)}</td>
+        <td>${modalidad === 'Sorteo al azar' ? esc(textoFiltros(pr)) : '—'}</td>
         <td class="num">${g ? `<span class="chip gano">${g.numero}</span>` : '—'}</td>
         <td>${p ? esc(p.identificacion) : ''}</td>
         <td>
@@ -1024,9 +1036,10 @@
       if (!filas.length) { aviso('Aún no hay ganadores para exportar.', true); return; }
       if (!window.XLSX) { aviso('No se pudo cargar el componente de Excel. Revise la conexión.', true); return; }
 
-      const datos = filas.map(({ pr, g, p }) => ({
+      const datos = filas.map(({ pr, g, p, modalidad }) => ({
         'Sorteo': pr.nombre,
-        'Filtros del sorteo': textoFiltros(pr),
+        'Modalidad': modalidad,
+        'Filtros del sorteo': modalidad === 'Sorteo al azar' ? textoFiltros(pr) : '',
         'Número': g.numero,
         'Identificación': p ? p.identificacion : '',
         'Nombres': p ? p.nombres : '',
@@ -1041,7 +1054,7 @@
       }));
 
       const hoja = XLSX.utils.json_to_sheet(datos);
-      hoja['!cols'] = [12, 46, 8, 14, 22, 24, 26, 40, 16, 26, 20, 28, 28].map((w) => ({ wch: w }));
+      hoja['!cols'] = [12, 20, 46, 8, 14, 22, 24, 26, 40, 16, 26, 20, 28, 28].map((w) => ({ wch: w }));
       const libro = XLSX.utils.book_new();
       XLSX.utils.book_append_sheet(libro, hoja, 'Ganadores');
       const hoy = aInputLocal(new Date()).slice(0, 10);
