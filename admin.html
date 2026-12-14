@@ -352,7 +352,7 @@
         <div class="cifra">
           <span>Ganadores</span>
           <strong id="c-ganadores">0</strong>
-          <small id="c-ganadores-detalle">sorteos realizados</small>
+          <small id="c-ganadores-detalle">premios con ganador</small>
         </div>
       </div>
 
@@ -703,7 +703,7 @@
         estado.ganadores = ganadores;
         estado.premiosAsignados = asignadosRes.error
           ? null
-          : new Set((asignadosRes.data || []).map(({ premio_id }) => premio_id));
+          : new Map((asignadosRes.data || []).map(({ premio_id, resultado }) => [premio_id, resultado || null]));
         estado.rangos = rangos;
         estado.evento = eventoRes.data;
         estado.totalNomina = nominaRes.count || 0;
@@ -750,11 +750,12 @@
       $('c-registrados-pct').textContent = porcentaje(registrados, estado.totalNomina) + ' de la nómina';
       $('c-asistentes').textContent = asistentes;
       $('c-asistentes-pct').textContent = porcentaje(asistentes, registrados) + ' de los registrados';
-      const pendientes = estado.premios.length - estado.ganadores.length;
-      $('c-ganadores').textContent = estado.ganadores.length;
+      const ganadores = filasGanadores().filter(({ g }) => g).length;
+      const pendientes = estado.premios.length - ganadores;
+      $('c-ganadores').textContent = ganadores;
       $('c-ganadores-detalle').textContent = pendientes > 0
-        ? `${pendientes} sorteo(s) pendiente(s)`
-        : 'sorteos realizados';
+        ? `${pendientes} premio(s) pendiente(s)`
+        : 'premios con ganador';
 
       // Tabla por grupo: tipo de personal x rango de antigüedad
       const tipos = ['Asistencial', 'Administrativo'];
@@ -972,9 +973,10 @@
 
     function filasGanadores() {
       return estado.premios.map((pr) => {
-        const g = estado.ganadores.find((x) => x.premio_id === pr.id) || null;
-        const p = g ? estado.participantes.find((x) => x.numero === g.numero) || null : null;
-        return { pr, g, p, modalidad: modalidadDePremio(pr.id, g) };
+        const directo = estado.premiosAsignados?.get(pr.id) || null;
+        const g = directo || estado.ganadores.find((x) => x.premio_id === pr.id) || null;
+        const p = directo || (g ? estado.participantes.find((x) => x.numero === g.numero) || null : null);
+        return { pr, g, p, directo, modalidad: modalidadDePremio(pr.id, g) };
       });
     }
 
@@ -992,11 +994,11 @@
         return;
       }
 
-      $('tabla-ganadores').innerHTML = filas.map(({ pr, g, p, modalidad }) => `<tr>
+      $('tabla-ganadores').innerHTML = filas.map(({ pr, g, p, directo, modalidad }) => `<tr>
         <td class="nowrap"><strong>${esc(pr.nombre)}</strong></td>
         <td>${esc(modalidad)}</td>
         <td>${modalidad === 'Sorteo al azar' ? esc(textoFiltros(pr)) : '—'}</td>
-        <td class="num">${g ? `<span class="chip gano">${g.numero}</span>` : '—'}</td>
+        <td class="num">${g?.numero != null ? `<span class="chip gano">${g.numero}</span>` : '—'}</td>
         <td>${p ? esc(p.identificacion) : ''}</td>
         <td>
           ${p
@@ -1005,17 +1007,17 @@
             : '<span class="chip no">Pendiente</span>'}
         </td>
         <td class="nowrap">${g ? hora(g.fecha) : ''}</td>
-        <td><button type="button" class="mini peligro" data-eliminar="${pr.id}">Eliminar</button></td>
+        <td>${directo || modalidad === 'Modalidad sin verificar' ? '' : `<button type="button" class="mini peligro" data-eliminar="${pr.id}">Eliminar</button>`}</td>
       </tr>`).join('');
     }
 
     $('tabla-ganadores').addEventListener('click', async (e) => {
       const boton = e.target.closest('button[data-eliminar]');
       if (!boton) return;
-      const pr = estado.premios.find((x) => x.id === Number(boton.dataset.eliminar));
-      if (!pr) return;
-      const tieneGanador = estado.ganadores.some((g) => g.premio_id === pr.id);
-      const pregunta = tieneGanador
+      const fila = filasGanadores().find(({ pr }) => pr.id === Number(boton.dataset.eliminar));
+      if (!fila || fila.directo || fila.modalidad === 'Modalidad sin verificar') return;
+      const { pr, g } = fila;
+      const pregunta = g
         ? `¿Eliminar "${pr.nombre}" y su ganador? El ganador volverá a participar en los siguientes sorteos.`
         : `¿Eliminar "${pr.nombre}"?`;
       if (!confirm(pregunta)) return;
@@ -1040,7 +1042,7 @@
         'Sorteo': pr.nombre,
         'Modalidad': modalidad,
         'Filtros del sorteo': modalidad === 'Sorteo al azar' ? textoFiltros(pr) : '',
-        'Número': g.numero,
+        'Número': g.numero ?? '',
         'Identificación': p ? p.identificacion : '',
         'Nombres': p ? p.nombres : '',
         'Apellidos': p ? p.apellidos : '',
