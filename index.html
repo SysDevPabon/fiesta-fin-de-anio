@@ -206,7 +206,7 @@
       margin-bottom: 18px;
       background: linear-gradient(180deg, #F3FAFE 0%, #fff 70%);
     }
-    .numero-caja span {
+    .numero-caja span:not([hidden]) {
       display: block;
       font-size: 12px;
       letter-spacing: .14em;
@@ -223,14 +223,15 @@
       color: var(--rojo);
       margin-bottom: 12px;
     }
-    #qr {
+    #qr:not([hidden]) {
       display: inline-block;
+      max-width: 100%;
       background: #fff;
       padding: 10px;
       border-radius: 12px;
       border: 1px solid var(--borde);
     }
-    #qr img, #qr canvas { display: block; width: 200px; height: 200px; }
+    #qr canvas { display: block; width: 200px; max-width: 100%; height: auto; }
     .numero-caja .qr-texto { margin-top: 10px; font-size: 13px; letter-spacing: 0; text-transform: none; color: var(--texto-suave); font-weight: 500; }
     .boleta .indicaciones { font-size: 14px; color: var(--texto-suave); line-height: 1.5; margin: 0 0 18px; }
     .boleta .fecha { font-weight: 600; color: var(--texto); }
@@ -295,16 +296,18 @@
         <div class="numero-caja">
           <span>Su número para el sorteo</span>
           <strong id="numero"></strong>
-          <div id="qr"></div>
-          <span class="qr-texto">Presente este código QR al ingresar al evento</span>
+          <div id="qr" hidden></div>
+          <span class="qr-texto" id="qr-texto" hidden>Presente este código QR al ingresar al evento</span>
+          <p class="mensaje" id="mensaje-qr" role="alert"></p>
         </div>
-        <p class="indicaciones">
+        <p class="indicaciones" id="indicaciones-qr" hidden>
           Descargue su boleta o tome una captura de pantalla.<br>
           Para participar en el sorteo debe asistir al evento el
           <span class="fecha" id="fecha-boleta">viernes 18 de diciembre de 2026</span>
           y registrar su ingreso con este código.
         </p>
-        <button type="button" id="descargar" class="rojo">Descargar boleta</button>
+        <button type="button" id="descargar" class="rojo" disabled>Descargar boleta</button>
+        <button type="button" id="reintentar-qr" class="secundario" hidden>Volver a generar QR</button>
         <button type="button" class="secundario" id="otro">Registrar a otra persona</button>
       </div>
     </section>
@@ -313,7 +316,7 @@
   </main>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/qrcodejs/1.0.0/qrcode.min.js"></script>
+  <script src="js/vendor/qrcode-generator-1.4.4.js"></script>
   <script src="js/config.js"></script>
   <script>
     const cfg = window.APP_CONFIG;
@@ -358,17 +361,58 @@
     }
 
     function dibujarQR(codigo) {
-      const caja = $('qr');
-      caja.innerHTML = '';
-      new QRCode(caja, {
-        text: codigo,
-        width: 400,
-        height: 400,
-        colorDark: COLOR.azulOscuro,
-        colorLight: '#ffffff',
-        correctLevel: QRCode.CorrectLevel.M
-      });
+      if (typeof codigo !== 'string' || !codigo.trim()) {
+        throw new Error('La inscripción no devolvió un código QR.');
+      }
+
+      const qr = qrcode(0, 'M');
+      qr.addData(codigo);
+      qr.make();
+
+      const modulos = qr.getModuleCount();
+      const margen = 4;
+      const escala = 10;
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = (modulos + margen * 2) * escala;
+      canvas.setAttribute('role', 'img');
+      canvas.setAttribute('aria-label', 'Código QR de ingreso');
+
+      const ctx = canvas.getContext('2d');
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = COLOR.azulOscuro;
+      for (let fila = 0; fila < modulos; fila++) {
+        for (let columna = 0; columna < modulos; columna++) {
+          if (qr.isDark(fila, columna)) {
+            ctx.fillRect((columna + margen) * escala, (fila + margen) * escala, escala, escala);
+          }
+        }
+      }
+      return canvas;
     }
+
+    function presentarQR() {
+      const caja = $('qr');
+      const aviso = $('mensaje-qr');
+      caja.textContent = '';
+      try {
+        caja.appendChild(dibujarQR(ultimo.codigo));
+        aviso.textContent = '';
+      } catch (err) {
+        console.error(err);
+        aviso.textContent = 'Su inscripción está guardada. Si el código QR sigue sin aparecer, recargue la página y vuelva a ingresar su identificación para recuperar su boleta.';
+      }
+
+      const listo = caja.hasChildNodes();
+      caja.hidden = !listo;
+      $('qr-texto').hidden = !listo;
+      $('indicaciones-qr').hidden = !listo;
+      $('descargar').disabled = !listo;
+      $('reintentar-qr').hidden = listo;
+      aviso.classList.toggle('visible', !listo);
+    }
+
+    $('reintentar-qr').addEventListener('click', presentarQR);
 
     formulario.addEventListener('submit', async (e) => {
       e.preventDefault();
@@ -409,10 +453,9 @@
           ? 'Usted ya estaba registrado. Este es su número.'
           : 'Su registro quedó confirmado.';
         $('numero').textContent = data.numero;
-        dibujarQR(data.codigo);
-
         formulario.style.display = 'none';
         boleta.classList.add('visible');
+        presentarQR();
         window.scrollTo({ top: 0, behavior: 'smooth' });
       } catch (err) {
         console.error(err);
@@ -475,6 +518,7 @@
       ctx.fillText(String(ultimo.numero), ancho / 2, y + 210);
 
       const lado = 330;
+      ctx.imageSmoothingEnabled = false;
       ctx.drawImage(qrCanvas, (ancho - lado) / 2, y + 236, lado, lado);
 
       ctx.fillStyle = COLOR.suave;
